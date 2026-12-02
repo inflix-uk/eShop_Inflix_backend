@@ -93,13 +93,48 @@ class CreateProductService {
     }
 
     /**
+     * Like matchVariantNameToOptions, but for names whose parts are not in attribute order
+     * ("brand-new-32gb-rose-gold" with Colour listed before Storage). Each attribute takes its
+     * longest option that appears as whole parts of the name, skipping an option when a longer
+     * option of the product containing it is there ("gold" inside "rose-gold"). Null unless
+     * every attribute finds one.
+     */
+    matchVariantNameToOptionsAnyOrder(variantName, variantNamesArray) {
+        const defs = Array.isArray(variantNamesArray) ? variantNamesArray : [];
+        if (!defs.length || defs.some(d => !(d.options || []).length)) return null;
+        const name = `-${variantNameToSeoSlug(variantName)}-`;
+        const has = (text, slug) => text.includes(`-${slug}-`);
+        const allSlugs = defs.flatMap(d => d.options.map(opt => this.generateSlug(opt.slug || opt.value))).filter(Boolean);
+
+        const result = [];
+        for (const variantDef of defs) {
+            const best = variantDef.options
+                .map(opt => ({ opt, slug: this.generateSlug(opt.slug || opt.value) }))
+                .filter(({ slug }) => slug && has(name, slug)
+                    && !allSlugs.some(other => other.length > slug.length && has(`-${other}-`, slug) && has(name, other)))
+                .sort((x, y) => y.slug.length - x.slug.length)[0];
+            if (!best) return null;
+            result.push({
+                attributeName: variantDef.name,
+                attributeSlug: variantDef.attributeSlug,
+                value: best.opt.value ?? best.slug,
+                valueSlug: best.opt.slug || best.slug,
+                colorCode: best.opt.colorCode || null,
+                model: best.opt.model || null
+            });
+        }
+        return result;
+    }
+
+    /**
      * Parse variant name to structured attributes
      * @param {string} variantName - The variant name (e.g., "Red-iPhone 15 Pro-128GB")
      * @param {Array} variantNamesArray - Array of variant definitions
      * @returns {Array} - Array of structured attribute objects
      */
     parseVariantNameToAttributes(variantName, variantNamesArray) {
-        const matched = this.matchVariantNameToOptions(variantName, variantNamesArray);
+        const matched = this.matchVariantNameToOptions(variantName, variantNamesArray)
+            || this.matchVariantNameToOptionsAnyOrder(variantName, variantNamesArray);
         if (matched) return matched;
 
         // No option list to match against: fall back to one part per attribute.

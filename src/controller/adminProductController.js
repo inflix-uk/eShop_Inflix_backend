@@ -5,6 +5,7 @@ const { loadPricingContext } = require("../services/pricing/loadPricingContext")
 const { applyPricingToProducts } = require("../services/pricing/applyProductPricing");
 const { buildPricingScopeFromPricingScope } = require("../services/pricing/buildPricingScope");
 const { applyBrandFilterToQuery, isUnassignedBrandFilter } = require("../utils/productBrandFilters");
+const { variantUsesImageGroup, optionKeysFromVariantNames } = require("../utils/variantImageGroups");
 const {
     summarizeConditions,
     attachConditions,
@@ -516,8 +517,11 @@ const adminProductController = {
             const updatedVarImgGroup = Object.values(mergedGroups);
 
             const updatedVariantValues = (product.variantValues || []).map(variant => {
-                const parts = String(variant.name || '').split('-');
-                const matchesOption = parts.some((part) => normalizeSlug(part) === targetKey);
+                // Only variants that take this group's images: deleting a "gold" image must not
+                // touch "rose-gold" variants (splitting the name on "-" used to match them too).
+                const matchesOption = variantUsesImageGroup(
+                    variant.name, targetKey, updatedVarImgGroup, optionKeysFromVariantNames(product.variantNames)
+                );
                 if (matchesOption) {
                     const updatedImages = [...(variant.variantImages || [])];
                     if (imageIndex >= 0 && imageIndex < updatedImages.length) {

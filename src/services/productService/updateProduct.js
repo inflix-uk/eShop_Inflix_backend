@@ -3,6 +3,7 @@ const Product = require('../../models/product');
 const blobStorage = require('../../utils/blobStorage');
 const { replaceFileReferenceInBlocks } = require('../../controller/homepageDataController');
 const { toSeoSlug, generateVariantId, variantNameToSeoSlug } = require('../../utils/slugUtils');
+const { findImageGroupForVariant, optionKeysFromVariantNames } = require('../../utils/variantImageGroups');
 const { cleanText, toBoolean } = require('../../utils/formText');
 const mongoose = require('mongoose');
 
@@ -703,18 +704,20 @@ class UpdateProductService {
         // This handles both single variants ("red") and multi-variants ("brand_new-red-32gb")
         if (result.varImgGroupArray.length > 0) {
             const normalizedGroups = this.normalizeVarImgGroup(result.varImgGroupArray);
+            let optionKeys = [];
+            try {
+                const names = typeof req.body.variantNames === 'string'
+                    ? JSON.parse(req.body.variantNames)
+                    : req.body.variantNames;
+                optionKeys = optionKeysFromVariantNames(names);
+            } catch {
+                optionKeys = [];
+            }
 
             result.variantValuesArray = result.variantValuesArray.map(variant => {
-                const variantAttributes = variant.name.split('-');
-
-                let matchedGroup = null;
-                for (const attr of variantAttributes) {
-                    const key = this.normalizeVariantSlug(attr);
-                    matchedGroup = normalizedGroups.find(
-                        (group) => this.normalizeVariantSlug(group.name) === key && group.varImg?.length
-                    );
-                    if (matchedGroup) break;
-                }
+                // Match whole option names, longest first: "brand-new-32gb-rose-gold" takes the
+                // "rose-gold" images, not "gold" (splitting on "-" used to give it the gold photos).
+                const matchedGroup = findImageGroupForVariant(variant.name, normalizedGroups, optionKeys);
 
                 if (matchedGroup?.varImg?.length) {
                     return {
