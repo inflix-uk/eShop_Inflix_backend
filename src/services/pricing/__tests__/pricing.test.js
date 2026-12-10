@@ -42,6 +42,25 @@ describe('pricing service', () => {
     assert.equal(result.userPrice, null);
   });
 
+  test('listing "From" price is the normal price, not the sale price', () => {
+    const product = {
+      _id: PRODUCT_ID,
+      name: 'Phone',
+      minPrice: 250,
+      minSalePrice: '230.00',
+      variantValues: [{ _id: 'v1', name: 'good-64gb-black', Price: '250', salePrice: '230' }],
+    };
+    const result = applyPricingToProduct(product, makeContext());
+    assert.equal(result.price, 230);
+    assert.equal(result.originalPrice, 250);
+  });
+
+  test('listing keeps the catalog price when there is no higher normal price', () => {
+    const product = { ...simpleProduct(99.99), minPrice: 99.99 };
+    const result = applyPricingToProduct(product, makeContext());
+    assert.equal(result.originalPrice, 99.99);
+  });
+
   test('group override — whole-product row replaces catalog price', () => {
     const product = simpleProduct(99.99);
     const ctx = makeContext({

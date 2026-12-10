@@ -8,6 +8,18 @@ const {
 } = require('./resolveUnitPrice');
 
 /**
+ * The crossed-out "From" price for listing cards: the product's normal (non-sale) price when it is
+ * higher than what the customer pays. resolveOriginalPrice() returns the sale price (it is the
+ * catalog unit price used at checkout), so cards on category/search pages showed the sale price
+ * struck through next to itself. Trade/user prices keep showing the catalog price as "Was".
+ */
+function listingOriginalPrice(product, sellingPrice, catalogPrice, hasOverride) {
+  const regular = Number(product.minPrice);
+  if (!hasOverride && Number.isFinite(regular) && regular > Number(sellingPrice)) return regular;
+  return catalogPrice;
+}
+
+/**
  * Apply listing-style pricing to a single product document (mutates variant salePrice strings).
  */
 function applyPricingToProduct(product, ctx) {
@@ -35,7 +47,7 @@ function applyPricingToProduct(product, ctx) {
       ...product,
       variantValues: nextVariants,
       price: minResolved,
-      originalPrice,
+      originalPrice: listingOriginalPrice(product, minResolved, originalPrice, groupPriceWhole != null || userPriceWhole != null),
       groupPrice: groupPriceWhole,
       userPrice: userPriceWhole,
       minSalePrice: Number(product.minSalePrice) > 0 ? product.minSalePrice : minResolved,
@@ -49,7 +61,7 @@ function applyPricingToProduct(product, ctx) {
   return {
     ...product,
     price: resolvedPrice,
-    originalPrice,
+    originalPrice: listingOriginalPrice(product, resolvedPrice, originalPrice, groupPriceWhole != null || userPriceWhole != null),
     groupPrice: groupPriceWhole,
     userPrice: userPriceWhole,
     minSalePrice: Number(product.minSalePrice) > 0 ? product.minSalePrice : resolvedPrice,
