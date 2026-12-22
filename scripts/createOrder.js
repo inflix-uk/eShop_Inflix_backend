@@ -233,7 +233,6 @@ async function createOrder() {
             console.log('\n📧 EMAILS SENT:');
             console.log('   ✓ Customer confirmation email (products only)');
             console.log('   ✓ Admin notification email (all items)');
-            console.log('   ✓ Trustpilot review request');
 
             if (tradeInProducts.length > 0) {
                 console.log('   ✓ Trade-in shipping instructions email');

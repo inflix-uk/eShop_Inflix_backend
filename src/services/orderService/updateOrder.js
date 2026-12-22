@@ -177,26 +177,9 @@ const updateOrderService = async (id, orderData) => {
                     .replace('{{subtotal}}', `£${totalOrderValue.toFixed(2)}`)
                     .replace('{{completetotal}}', completetotal);
 
-                // Add Trustpilot AFS script to the email template (in head section)
-                const trustpilotScript = `
-    <script type="application/json+trustpilot">
-    {
-        "recipientName": "${updatedOrder.shippingDetails.firstName} ${updatedOrder.shippingDetails.lastName}",
-        "recipientEmail": "${updatedOrder.contactDetails.email}",
-        "referenceId": "${updatedOrder.orderNumber}"
-    }
-    </script>`;
-                emailTemplate = emailTemplate.replace('</head>', `${trustpilotScript}\n</head>`);
-
-                // Email options for the customer and Trustpilot
+                // Email options for the customer
                 const mailOptionsCustomer = {
                     to: updatedOrder.contactDetails.email,
-                    subject: confirmationCopy.subject,
-                    html: emailTemplate
-                };
-
-                const mailOptionsTrustpilot = {
-                    to: '9311f649e0@invite.trustpilot.com',
                     subject: confirmationCopy.subject,
                     html: emailTemplate
                 };
@@ -211,11 +194,6 @@ const updateOrderService = async (id, orderData) => {
                 sendMail(mailOptionsCustomer).then(
                     (info) => console.log('Order confirmation email sent to customer:', info.response || info.messageId),
                     (error) => console.log("Error sending order confirmation email to customer:", error)
-                );
-
-                sendMail(mailOptionsTrustpilot).then(
-                    (info) => console.log('Order confirmation email sent to Trustpilot:', info.response || info.messageId),
-                    (error) => console.log("Error sending order confirmation email to Trustpilot:", error)
                 );
 
                 sendMail(mailOptionsOwner).then(
