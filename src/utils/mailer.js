@@ -226,7 +226,7 @@ function emailsToNodemailerField(list) {
 
 /**
  * CC/BCC for the customer order-confirmation email only (checkout receipt).
- * BCC: DB list if non-empty; else TRUSTPILOT_BCC_EMAIL env; else Trustpilot AFS invite default.
+ * Both come only from the saved SMTP settings; empty means no extra recipients.
  */
 async function getOrderConfirmationCcAndBcc() {
   let ccList = [];
@@ -234,21 +234,9 @@ async function getOrderConfirmationCcAndBcc() {
   try {
     const doc = await SmtpSettings.getSettings();
     ccList = parseCommaSeparatedEmails(String(doc.orderConfirmationCc || ''));
-    const bccStored = String(doc.orderConfirmationBcc || '').trim();
-    if (bccStored) {
-      bccList = parseCommaSeparatedEmails(bccStored);
-    }
+    bccList = parseCommaSeparatedEmails(String(doc.orderConfirmationBcc || ''));
   } catch {
     /* ignore */
-  }
-  if (bccList.length === 0) {
-    const fallback =
-      (process.env.TRUSTPILOT_BCC_EMAIL && String(process.env.TRUSTPILOT_BCC_EMAIL).trim()) ||
-      '9311f649e0@invite.trustpilot.com';
-    bccList = parseCommaSeparatedEmails(fallback);
-    if (bccList.length === 0 && SIMPLE_EMAIL_RE.test(fallback)) {
-      bccList = [fallback];
-    }
   }
   return {
     cc: emailsToNodemailerField(ccList),

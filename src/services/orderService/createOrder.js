@@ -712,7 +712,6 @@ const generateCustomerEmailHTML = async ({
   branding: brandingParam,
   /** When set, avoids a second DB read (same payload as admin new-order footer). */
   confirmationCopy: confirmationCopyPreloaded,
-  allowMarketingInvite = false,
 }) => {
     const branding = brandingParam || (await getEmailBranding());
     const fp = branding.typo_p || FALLBACK_EMAIL_TYPO_P;
@@ -857,19 +856,6 @@ const generateCustomerEmailHTML = async ({
         </tr>
     `;
     emailTemplate = emailTemplate.replace('{{completetotal}}', completetotal);
-
-    // Trustpilot AFS transmits email — marketing cookie consent required.
-    if (allowMarketingInvite) {
-        const trustpilotScript = `
-<script type="application/json+trustpilot">
-{
-    "recipientName": "${shippingInformation.firstName} ${shippingInformation.lastName}",
-    "recipientEmail": "${contactInformation.email}",
-    "referenceId": "${orderNumber}"
-}
-</script>`;
-        emailTemplate = emailTemplate.replace('</head>', `${trustpilotScript}\n</head>`);
-    }
 
     return { html: emailTemplate, subject: confirmationCopy.subject };
 };
@@ -1421,7 +1407,7 @@ const createOrderService = async (orderData, req = null) => {
         // Calculate discount amount for email display (server-resolved)
         const emailDiscountAmount = discountAmount;
 
-        // Generate customer email HTML with Trustpilot script
+        // Generate customer email HTML
         const sharedEmailBranding = await getEmailBranding();
         const confirmationCopy = await getOrderConfirmationResolved();
 
@@ -1438,7 +1424,6 @@ const createOrderService = async (orderData, req = null) => {
             contactInformation,
             branding: sharedEmailBranding,
             confirmationCopy,
-            allowMarketingInvite: finalOrder?.conversionConsent?.marketing === true,
         });
 
         const orderCcBcc = await getOrderConfirmationCcAndBcc();

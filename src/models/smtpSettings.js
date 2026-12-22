@@ -13,7 +13,7 @@ const smtpSettingsSchema = new mongoose.Schema(
     orderNotifyEmail: { type: String, default: '' },
     /** Comma-separated CC addresses on the customer order-confirmation email only. */
     orderConfirmationCc: { type: String, default: '' },
-    /** Comma-separated BCC addresses on the customer order-confirmation email. Empty uses TRUSTPILOT_BCC_EMAIL env or Trustpilot default. */
+    /** Comma-separated BCC addresses on the customer order-confirmation email. Empty means no BCC. */
     orderConfirmationBcc: { type: String, default: '' },
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   },
