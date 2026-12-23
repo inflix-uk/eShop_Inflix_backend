@@ -211,8 +211,8 @@ const orderController = {
                         message: result.message,
                     });
                 }
-                if (result.code === 'COUPON_INVALID' || result.code === 'SHIPPING_INVALID') {
-                    return res.status(400).json({
+                if (['COUPON_INVALID', 'SHIPPING_INVALID', 'OUT_OF_STOCK'].includes(result.code)) {
+                    return res.status(result.status).json({
                         success: false,
                         code: result.code,
                         message: result.message,
