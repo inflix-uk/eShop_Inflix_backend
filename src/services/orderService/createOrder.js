@@ -56,6 +56,7 @@ const {
   startTimer,
 } = require('../audit/checkoutAudit');
 const { buildMarketingUserDataHashes } = require('../../utils/hashPii');
+const { getDeliveryPrice, addDelivery, formatDeliveryPrice } = require('../../utils/orderTotals');
 
 // ============================================================================
 // HELPER FUNCTIONS - Coupon Management
@@ -543,10 +544,13 @@ const generateAdminEmailHTML = ({
     coupon,
     discountAmount,
     discountedOrderValue,
+    shippingMethod,
     cart,
     branding,
     footerAddressLine,
 }) => {
+    const deliveryPrice = getDeliveryPrice({ shippingMethod });
+    const orderTotal = addDelivery(discountedOrderValue, { shippingMethod });
     const accent = branding?.primaryHex || '#25af60';
     const tradeBg = branding?.tradeInPanelBg || '#f0fdf4';
     const fp = branding?.typo_p || FALLBACK_EMAIL_TYPO_P;
@@ -647,14 +651,19 @@ const generateAdminEmailHTML = ({
                         <p><strong>Email:</strong> ${contactInformation.email}</p>
                         <p><strong>Phone:</strong> ${shippingInformation.phoneNumber}</p>
                         <p><strong>Shipping Address:</strong> ${shippingInformation.address}, ${shippingInformation.city}, ${shippingInformation.postalCode}, ${shippingInformation.country}</p>
-                        <p><strong>Total Order Value:</strong> £${totalOrderValue.toFixed(2)}</p>
+                        <p><strong>Subtotal:</strong> £${totalOrderValue.toFixed(2)}</p>
                         ${
                           coupon
                             ? `<p><strong>Coupon Applied:</strong> ${coupon.code} (${coupon.discount_type === 'flat' ? `£${coupon.discount} off` : `${coupon.discount}% off${coupon.upto ? ` (max £${coupon.upto})` : ''}`})</p>
-                               <p><strong>Discount Amount:</strong> -£${discountAmount.toFixed(2)}</p>
-                               <p><strong>Final Order Total:</strong> £${discountedOrderValue.toFixed(2)}</p>`
+                               <p><strong>Discount Amount:</strong> -£${discountAmount.toFixed(2)}</p>`
                             : ''
                         }
+                        ${
+                          deliveryPrice != null
+                            ? `<p><strong>Delivery${emailFieldPresent(shippingMethod.name) ? ` (${escapeHtml(shippingMethod.name)})` : ''}:</strong> ${formatDeliveryPrice(deliveryPrice)}</p>`
+                            : ''
+                        }
+                        <p><strong>Order Total:</strong> £${orderTotal.toFixed(2)}</p>
                     </div>
 
                     <div class="order-summary">
@@ -706,6 +715,8 @@ const generateCustomerEmailHTML = async ({
   coupon,
   discountAmount,
   discountedOrderValue,
+  /** Delivery method that was priced and paid for, or null. */
+  shippingMethod,
   totalItems,
   shippingInformation,
   contactInformation,
@@ -794,7 +805,7 @@ const generateCustomerEmailHTML = async ({
                             <tr>
                             <td valign="top" align="right" style="padding: 0px 0px 0px 0px;">
                                 <div class="pc-font-alt" style="line-height: 140%; letter-spacing: -0px; ${fh3}; font-variant-ligatures: normal; color: ${branding.textDark}; text-align: right; text-align-last: right; font-size: 16px;">
-                                <div><span>£${totalOrderValue}</span>
+                                <div><span>£${totalOrderValue.toFixed(2)}</span>
                                 </div>
                                 </div>
                             </td>
@@ -828,7 +839,25 @@ const generateCustomerEmailHTML = async ({
                 </td>
                 </tr>
      `;
-    emailTemplate = emailTemplate.replace('{{subtotal}}', subtotal);
+
+    const deliveryPrice = getDeliveryPrice({ shippingMethod });
+    const deliveryRow = deliveryPrice == null ? '' : `
+        <tr>
+            <td class="pc-w620-halign-left pc-w620-valign-middle" align="left" valign="middle" style="padding: 20px 0px 20px 0px; border-bottom: 1px solid #e7e7d2cc;">
+                <div class="pc-font-alt pc-w620-align-left" style="line-height: 24px; letter-spacing: -0px; ${fp}; font-variant-ligatures: normal; color: #121212cc; text-align: left; text-align-last: left; font-size: 14px;">
+                    <span>Delivery${emailFieldPresent(shippingMethod.name) ? ` (${escapeHtml(shippingMethod.name)})` : ''}</span>
+                </div>
+            </td>
+            <td class="pc-w620-halign-right pc-w620-valign-middle" align="right" valign="middle" style="padding: 20px 0px 20px 0px; border-bottom: 1px solid #e7e7d2cc;">
+                <div class="pc-font-alt" style="line-height: 140%; letter-spacing: -0px; ${fh3}; font-variant-ligatures: normal; color: ${branding.textDark}; text-align: right; text-align-last: right; font-size: 16px;">
+                    <span>${formatDeliveryPrice(deliveryPrice)}</span>
+                </div>
+            </td>
+        </tr>
+    `;
+    const orderTotal = addDelivery(discountedOrderValue, { shippingMethod });
+
+    emailTemplate = emailTemplate.replace('{{subtotal}}', () => subtotal + deliveryRow);
 
     // Generate complete total section
     const completetotal = `
@@ -843,7 +872,7 @@ const generateCustomerEmailHTML = async ({
                 <div class="pc-font-alt pc-w620-align-left pc-w620-fontSize-16 pc-w620-lineHeight-20" style="line-height: 22px; letter-spacing: -0px; ${fh2}; font-variant-ligatures: normal; color: ${branding.textDark}; text-align: left; text-align-last: left; font-size: 16px;">
               <div><span>Total (${totalItems} item${totalItems > 1 ? 's' : ''})</span></div>
               ${coupon ? `<div style="font-size: 14px; font-weight: 600; color: ${branding.primaryHex}; margin-top: 5px;"><span>You saved £${discountAmount.toFixed(2)}!</span></div>` : ''}
-              <div style="font-size: 18px; font-weight: 800; color: ${branding.textDark}; margin-top: 8px;"><span>Total Price: £${discountedOrderValue.toFixed(2)}</span></div>
+              <div style="font-size: 18px; font-weight: 800; color: ${branding.textDark}; margin-top: 8px;"><span>Total Price: £${orderTotal.toFixed(2)}</span></div>
                 </div>
                 </div>
                 </td>
@@ -1419,6 +1448,7 @@ const createOrderService = async (orderData, req = null) => {
             coupon: resolvedCoupon,
             discountAmount: emailDiscountAmount,
             discountedOrderValue,
+            shippingMethod: resolvedShippingMethod,
             totalItems,
             shippingInformation,
             contactInformation,
@@ -1451,6 +1481,7 @@ const createOrderService = async (orderData, req = null) => {
                 coupon: resolvedCoupon,
                 discountAmount: emailDiscountAmount,
                 discountedOrderValue,
+                shippingMethod: resolvedShippingMethod,
                 cart,
                 branding: sharedEmailBranding,
                 footerAddressLine: confirmationCopy.fields.footerAddressLine,
@@ -1572,3 +1603,5 @@ const createOrderService = async (orderData, req = null) => {
 
 module.exports = createOrderService;
 module.exports.generateOrderNumber = generateOrderNumber;
+module.exports.generateCustomerEmailHTML = generateCustomerEmailHTML;
+module.exports.generateAdminEmailHTML = generateAdminEmailHTML;

@@ -15,6 +15,7 @@ const {
   getCartLineVariantParts,
 } = require('./orderStatusEmailDynamicHtml');
 const { trackingUrlForOrder } = require('./courierTracking');
+const { getDeliveryPrice, addDelivery } = require('./orderTotals');
 
 const CURRENCY = '£';
 
@@ -79,11 +80,11 @@ function buildEmailContext(order, extra = {}) {
 
   const saleItems = items.filter((i) => !i.tradeIn);
   const subtotal = saleItems.reduce((s, i) => s + i.lineTotal, 0);
-  const shippingPrice = Number(o.shippingMethod?.price);
-  const total = Number.isFinite(Number(o.totalOrderValue)) ? Number(o.totalOrderValue) : subtotal;
+  const shippingPrice = getDeliveryPrice(o);
+  const productsTotal = Number.isFinite(Number(o.totalOrderValue)) ? Number(o.totalOrderValue) : subtotal;
+  const total = addDelivery(productsTotal, o);
   const coupon = Array.isArray(o.coupon) && o.coupon.length ? o.coupon[0] : null;
-  const expected = subtotal + (Number.isFinite(shippingPrice) ? shippingPrice : 0);
-  const discount = coupon && expected - total > 0.005 ? expected - total : 0;
+  const discount = coupon && subtotal - productsTotal > 0.005 ? subtotal - productsTotal : 0;
 
   const addressParts = [sd.address, sd.apartment, sd.city, sd.county || sd.state, sd.postalCode, sd.country]
     .map(str)
@@ -104,7 +105,7 @@ function buildEmailContext(order, extra = {}) {
     orderStatus: str(o.status),
     items,
     subtotal,
-    shippingPrice: Number.isFinite(shippingPrice) ? shippingPrice : null,
+    shippingPrice,
     discount,
     couponCode: coupon ? str(coupon.code) : '',
     total,

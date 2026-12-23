@@ -316,7 +316,7 @@ function sampleOrder() {
       { productName: 'USB-C Charger 20W', name: 'USB-C Charger 20W', qty: 2, salePrice: 12.5 },
     ],
     shippingMethod: { name: 'Tracked 24', price: 4.99 },
-    totalOrderValue: 678.99,
+    totalOrderValue: 674,
     shippingDetails: {
       firstName: 'Jane',
       lastName: 'Doe',

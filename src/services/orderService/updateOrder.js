@@ -24,6 +24,7 @@ const {
     emailFieldPresent,
     escapeHtml,
 } = require('../../utils/orderStatusEmailDynamicHtml');
+const { getDeliveryPrice, addDelivery, formatDeliveryPrice } = require('../../utils/orderTotals');
 
 
 const updateOrderService = async (id, orderData) => {
@@ -128,6 +129,8 @@ const updateOrderService = async (id, orderData) => {
 
                 const discountedOrderValue = Math.max(0, totalOrderValue - discountAmount);
                 const finalOrderValue = discountAmount > 0 ? discountedOrderValue : totalOrderValue;
+                const deliveryPrice = getDeliveryPrice(updatedOrder);
+                const orderTotal = addDelivery(finalOrderValue, updatedOrder);
 
                 // Generate HTML for each cart item
                 const cartItemsHTML = updatedOrder.cart.map(item => {
@@ -158,8 +161,18 @@ const updateOrderService = async (id, orderData) => {
                                                     <div class="pc-font-alt pc-w620-align-left" style="line-height: 24px; letter-spacing: -0px; ${branding.typo_h3}; font-size: 16px; color: #1d3425; text-align: left;">
                                                         <span>Subtotal: £${totalOrderValue.toFixed(2)}</span>
                                                     </div>
+                                                    ${discountAmount > 0 ? `
                                                     <div class="pc-font-alt pc-w620-align-left" style="line-height: 24px; letter-spacing: -0px; ${branding.typo_h3}; font-size: 16px; color: #1d3425; text-align: left;">
-                                                        <span>Total Price (After Discount): £${finalOrderValue.toFixed(2)}</span>
+                                                        <span>Discount: -£${(totalOrderValue - finalOrderValue).toFixed(2)}</span>
+                                                    </div>
+                                                    ` : ''}
+                                                    ${deliveryPrice != null ? `
+                                                    <div class="pc-font-alt pc-w620-align-left" style="line-height: 24px; letter-spacing: -0px; ${branding.typo_h3}; font-size: 16px; color: #1d3425; text-align: left;">
+                                                        <span>Delivery: ${formatDeliveryPrice(deliveryPrice)}</span>
+                                                    </div>
+                                                    ` : ''}
+                                                    <div class="pc-font-alt pc-w620-align-left" style="line-height: 24px; letter-spacing: -0px; ${branding.typo_h3}; font-size: 16px; color: #1d3425; text-align: left;">
+                                                        <span>Total Price: £${orderTotal.toFixed(2)}</span>
                                                     </div>
                                                 </td>
                                             </tr>

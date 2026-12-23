@@ -22,7 +22,7 @@ const order = {
     { isTradeIn: true, productId: 'trade-in', name: 'Old phone', qty: 1, salePrice: 0 },
   ],
   shippingMethod: { name: 'Tracked 24', price: 5 },
-  totalOrderValue: 525,
+  totalOrderValue: 520, // products only; delivery is on shippingMethod
   shippingDetails: {
     firstName: 'Jane',
     lastName: 'Doe',
@@ -57,11 +57,34 @@ describe('buildEmailContext', () => {
   test('totals, customer and DHL tracking link', () => {
     const ctx = buildEmailContext(order);
     assert.equal(ctx.subtotal, 520);
+    assert.equal(ctx.shippingPrice, 5);
     assert.equal(ctx.total, 525);
+    assert.equal(ctx.discount, 0);
     assert.equal(ctx.customerName, 'Jane Doe');
     assert.equal(ctx.carrier, 'DHL');
     assert.ok(ctx.trackingUrl.includes('dhl.com'));
     assert.equal(ctx.items[0].variant, 'Excellent · Black · 128GB');
+  });
+});
+
+describe('buildEmailContext delivery', () => {
+  const base = { cart: [{ productName: 'Cape', qty: 1, salePrice: 15 }], totalOrderValue: 15 };
+
+  test('coupon discount is worked out on products only, delivery is added on top', () => {
+    const ctx = buildEmailContext({
+      ...base,
+      totalOrderValue: 13.5,
+      coupon: [{ code: 'TEN' }],
+      shippingMethod: { name: 'Standard', price: 3.99 },
+    });
+    assert.ok(Math.abs(ctx.discount - 1.5) < 0.001);
+    assert.equal(ctx.total, 17.49);
+  });
+
+  test('no delivery method saved: no delivery line', () => {
+    const ctx = buildEmailContext(base);
+    assert.equal(ctx.shippingPrice, null);
+    assert.equal(ctx.total, 15);
   });
 });
 
