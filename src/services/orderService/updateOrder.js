@@ -222,7 +222,7 @@ const updateOrderService = async (id, orderData) => {
             // Customer refund confirmation + admin copy (Email templates → Refund status).
             notifyRefundStatus(updatedOrder, {
                 status: 'Refunded',
-                refundAmount: updatedOrder.refund?.refundAmount ?? updatedOrder.totalOrderValue,
+                refundAmount: updatedOrder.refund?.refundAmount ?? addDelivery(updatedOrder.totalOrderValue, updatedOrder),
                 refundType: updatedOrder.refund?.refundType || 'full',
                 reason: updatedOrder.reason,
                 includeAdmin: true,

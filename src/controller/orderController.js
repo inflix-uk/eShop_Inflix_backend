@@ -26,6 +26,7 @@ const {
     notifyOrderDelivered,
     notifyRefundStatus,
 } = require('../services/email/transactionalEmailService');
+const { addDelivery } = require('../utils/orderTotals');
 const {
     sendOrderUpdateEmailToCustomer,
     buildOrderDataForStatusEmail,
@@ -345,6 +346,8 @@ const orderController = {
                             orderNumber: 1,
                             status: 1,
                             totalOrderValue: 1,
+                            'shippingMethod.name': 1,
+                            'shippingMethod.price': 1,
                             createdAt: 1,
                             updatedAt: 1,
                             isdeleted: 1,
@@ -465,6 +468,8 @@ const orderController = {
                         createdAt: 1,
                         status: 1,
                         totalOrderValue: 1,
+                        'shippingMethod.name': 1,
+                        'shippingMethod.price': 1,
                         'contactDetails.email': 1,
                         'shippingDetails.firstName': 1,
                         'shippingDetails.lastName': 1,
@@ -672,7 +677,7 @@ const orderController = {
                     } else if (status === 'Refunded') {
                         notifyRefundStatus(fullOrder, {
                             status: 'Refunded',
-                            refundAmount: fullOrder.refund?.refundAmount ?? fullOrder.totalOrderValue,
+                            refundAmount: fullOrder.refund?.refundAmount ?? addDelivery(fullOrder.totalOrderValue, fullOrder),
                             refundType: fullOrder.refund?.refundType || 'full',
                             includeAdmin: true,
                             dedupeKey: `order-refunded|${fullOrder.refund?.refundAmount ?? ''}`,
@@ -1205,7 +1210,7 @@ console.log("Updated Return Order:", updatedReturnOrder);
 
             const orders = await Order.find(
                 { 'contactDetails.userId': scope.userId, isdeleted: false },
-                { _id: 1, orderNumber: 1, status: 1, createdAt: 1, totalOrderValue: 1 }
+                { _id: 1, orderNumber: 1, status: 1, createdAt: 1, totalOrderValue: 1, 'shippingMethod.price': 1 }
             )
             .sort({ createdAt: -1 })
             .lean();
@@ -1216,7 +1221,7 @@ console.log("Updated Return Order:", updatedReturnOrder);
                     id: order._id,
                     orderNumber: order.orderNumber,
                     status: order.status,
-                    total: order.totalOrderValue,
+                    total: addDelivery(order.totalOrderValue, order),
                     createdAt: order.createdAt
                 })),
                 status: 200
