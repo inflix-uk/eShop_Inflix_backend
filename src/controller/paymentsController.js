@@ -33,6 +33,7 @@ const {
   encodeCartMetadata,
   recoverOrderFromPaymentIntent,
 } = require('../services/orderService/recoverOrderFromPaymentIntent');
+const { fulfilPaidOrder } = require('../services/orderService/createOrder');
 const {
   logCheckout,
   auditSuccess,
@@ -1714,8 +1715,10 @@ const paymentsController = {
                     }
                     // Handle ORDER payment
                     else if (orderNumber) {
-                        const updatedOrder = await Order.findOneAndUpdate(
-                            { orderNumber: orderNumber },
+                        // Moving 'Failed' to 'Pending' is the claim: only the request
+                        // that makes this change fulfils the order.
+                        const confirmedOrder = await Order.findOneAndUpdate(
+                            { orderNumber: orderNumber, status: 'Failed' },
                             {
                                 status: 'Pending', // Payment successful, order is pending fulfillment
                                 paymentDetails: {
@@ -1731,6 +1734,22 @@ const paymentsController = {
                             },
                             { new: true }
                         );
+
+                        // Otherwise the browser got here first (or Stripe resent the
+                        // event). Add the card details and leave the status alone, so a
+                        // late event cannot move a shipped order back to Pending.
+                        const updatedOrder = confirmedOrder || await Order.findOneAndUpdate(
+                            { orderNumber: orderNumber, 'paymentDetails.paymentIntentId': paymentIntent.id },
+                            {
+                                'paymentDetails.paymentType': paymentType,
+                                'paymentDetails.cardDetails': cardDetails,
+                            },
+                            { new: true }
+                        );
+
+                        if (confirmedOrder) {
+                            await fulfilPaidOrder(confirmedOrder, { req });
+                        }
 
                         if (updatedOrder) {
                             console.log('✅ Order updated successfully:', orderNumber);
@@ -1755,11 +1774,8 @@ const paymentsController = {
                                 orderNumber,
                                 paymentMethodType: paymentType,
                             });
-
-                            // TODO: Send confirmation email here if needed
-                            // You can add email sending logic here
                         } else {
-                            console.log('⚠️ No order found with orderNumber:', orderNumber);
+                            console.log('⚠️ No unpaid order found with orderNumber:', orderNumber);
                             // Stripe took the money and there is nothing here to
                             // fulfil against — the same "paid but unfulfilled"
                             // class of problem the booking flow flags as critical.
@@ -1769,8 +1785,8 @@ const paymentsController = {
                                 flow: 'shop',
                                 source: 'webhook',
                                 severity: 'critical',
-                                failureReason: 'No order matches the paid orderNumber',
-                                message: `PAID BUT UNFULFILLED - no order ${orderNumber} exists`,
+                                failureReason: 'No unpaid order matches the paid orderNumber',
+                                message: `PAID BUT UNFULFILLED - order ${orderNumber} is missing or already belongs to another payment`,
                                 orderNumber,
                                 paymentIntentId: paymentIntent.id,
                                 paymentMethodType: paymentType,
@@ -1909,8 +1925,9 @@ const paymentsController = {
                     }
                     // Handle ORDER payment failure
                     else if (failedOrderNumber) {
+                        // Events can arrive late or out of order: never undo a paid order
                         await Order.findOneAndUpdate(
-                            { orderNumber: failedOrderNumber },
+                            { orderNumber: failedOrderNumber, status: 'Failed' },
                             {
                                 status: 'Failed',
                                 paymentDetails: {

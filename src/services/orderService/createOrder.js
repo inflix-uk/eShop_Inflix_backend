@@ -971,6 +971,174 @@ function applyMarketingFields(orderDoc, { marketingAttributionRaw, contactInform
 }
 
 // ============================================================================
+// HELPER FUNCTIONS - Paid order fulfilment
+// ============================================================================
+
+/** True when this order was already confirmed by this exact payment. */
+const isConfirmedByPayment = (order, paymentIntentId) =>
+    Boolean(
+        order &&
+        paymentIntentId &&
+        order.status !== 'Failed' &&
+        order.paymentDetails?.paymentIntentId === paymentIntentId
+    );
+
+/**
+ * Work out subtotal, discount and coupon from a saved order.
+ * `totalOrderValue` is the products total after discount, so the discount is
+ * whatever the server-priced cart adds up to beyond it.
+ */
+const pricingFromOrder = (order) => {
+    const total = Number(order.totalOrderValue) || 0;
+    const cartSubtotal = (order.cart || [])
+        .filter((item) => !item.isTradeIn && item.productId !== 'trade-in')
+        .reduce((sum, item) => sum + (Number(item.salePrice) || 0) * (Number(item.qty) || 0), 0);
+    const discountAmount = Math.max(0, Math.round((cartSubtotal - total) * 100) / 100);
+    const coupon = discountAmount > 0 ? order.coupon?.[0] || null : null;
+
+    return {
+        productSubtotal: coupon ? Math.round(cartSubtotal * 100) / 100 : total,
+        discountAmount: coupon ? discountAmount : 0,
+        coupon,
+    };
+};
+
+/**
+ * Reduce stock, record coupon usage and send the confirmation emails.
+ *
+ * Both the browser (createOrderService) and the Stripe webhook can confirm a
+ * payment. Call this only from the one that moved the order from 'Failed' to
+ * 'Pending' with a conditional update, so it runs exactly once per order.
+ * Never throws: the customer has paid, so the order stands either way.
+ */
+const fulfilPaidOrder = async (order, options = {}) => {
+    const pricing = options.productSubtotal === undefined ? pricingFromOrder(order) : options;
+    const { productSubtotal, discountAmount, coupon } = pricing;
+    const cart = order.cart || [];
+    const contactInformation = order.contactDetails || {};
+    const userId = options.userId || contactInformation.userId;
+    const auditFulfilmentFailure = (error, entry) => auditFailure({
+        req: options.req,
+        flow: 'shop',
+        error,
+        stage: 'complete',
+        severity: 'critical',
+        orderNumber: order.orderNumber,
+        customerEmail: contactInformation.email,
+        data: { itemCount: cart.length },
+        ...entry,
+    });
+
+    try {
+        console.log(`\n🎯 Order ${order.orderNumber} is paid - reducing variant quantities`);
+        const reductionResults = await reduceVariantQuantities(cart);
+        reductionResults.forEach(result => {
+            console.log(`   - ${result.productName} (${result.SKU}): ${result.previousQuantity} → ${result.newQuantity}`);
+        });
+    } catch (error) {
+        console.error(`❌ Error reducing quantities for order ${order.orderNumber}:`, error);
+        // Stock is now out of step with what was actually sold, and that has
+        // to be visible to somebody.
+        auditFulfilmentFailure(error, {
+            event: 'shop.inventory.reduction_failed',
+            failureReason: 'Stock could not be reduced for a paid order',
+            message: `PAID BUT STOCK NOT REDUCED - ${order.orderNumber} may now oversell`,
+        });
+    }
+
+    if (coupon) {
+        await updateCouponUsage(coupon.code, userId, order.orderNumber);
+    }
+
+    try {
+        await sendOrderConfirmationEmails(order, { productSubtotal, discountAmount, coupon });
+    } catch (error) {
+        console.error(`❌ Error preparing emails for order ${order.orderNumber}:`, error);
+        auditFulfilmentFailure(error, {
+            event: 'shop.order.confirmation_email_failed',
+            failureReason: 'Confirmation emails could not be prepared for a paid order',
+            message: `PAID BUT NOT EMAILED - ${order.orderNumber}`,
+        });
+    }
+
+    scheduleServerConversions(order);
+};
+
+/** Customer confirmation, receipt and new-order alert. Sending never blocks the order. */
+const sendOrderConfirmationEmails = async (order, { productSubtotal, discountAmount, coupon }) => {
+    const { orderNumber } = order;
+    const cart = order.cart || [];
+    const contactInformation = order.contactDetails || {};
+    const branding = await getEmailBranding();
+    const confirmationCopy = await getOrderConfirmationResolved();
+    // Exclude trade-in products (they're not physical items being shipped)
+    const totalItems = cart
+        .filter(item => !item.isTradeIn && item.productId !== 'trade-in')
+        .reduce((sum, item) => sum + (item.qty || 0), 0);
+
+    const emailData = {
+        orderNumber,
+        cart,
+        totalOrderValue: productSubtotal,
+        coupon,
+        discountAmount,
+        discountedOrderValue: order.totalOrderValue,
+        shippingMethod: getDeliveryPrice(order) === null ? null : order.shippingMethod,
+        shippingInformation: order.shippingDetails || {},
+        contactInformation,
+        branding,
+    };
+
+    const { html: customerEmailHTML, subject: customerEmailSubject } =
+        await generateCustomerEmailHTML({ ...emailData, totalItems, confirmationCopy });
+
+    const orderCcBcc = await getOrderConfirmationCcAndBcc();
+    const mailOptionsCustomer = {
+        to: contactInformation.email,
+        subject: customerEmailSubject,
+        html: customerEmailHTML
+    };
+    if (orderCcBcc.cc) mailOptionsCustomer.cc = orderCcBcc.cc;
+    if (orderCcBcc.bcc) mailOptionsCustomer.bcc = orderCcBcc.bcc;
+
+    // Email options for the store (new-order alert; recipient from SMTP settings or env)
+    const mailOptionsOwner = {
+        to: await getOrderNotifyRecipientEmail(),
+        subject: `New Order Received - ${orderNumber}`,
+        html: generateAdminEmailHTML({
+            ...emailData,
+            order,
+            footerAddressLine: confirmationCopy.fields.footerAddressLine,
+        })
+    };
+
+    sendMail(mailOptionsCustomer).then(
+        (info) => console.log('Order confirmation email sent to customer: ' + (info.response || info.messageId)),
+        (error) => console.log("Error sending order confirmation email to customer:", error)
+    );
+
+    const sendLegacyOwnerEmail = () =>
+        sendMail(mailOptionsOwner).then(
+            (info) => console.log('Order confirmation email sent to owner: ' + (info.response || info.messageId)),
+            (error) => console.log("Error sending order confirmation email to owner:", error)
+        );
+
+    // Purchase receipt (customer) + seller invoice (admin) — Email templates → Receipt / invoice.
+    // The seller invoice replaces the basic "New order" admin email; if it is switched off or
+    // fails to send, the legacy admin email goes out instead. Never blocks the order.
+    (async () => {
+        let sellerInvoiceOn = false;
+        try {
+            sellerInvoiceOn = await isSellerInvoiceEnabled();
+        } catch {
+            sellerInvoiceOn = false;
+        }
+        const receipt = await notifyPurchaseReceipt(order, { includeAdmin: sellerInvoiceOn });
+        if (!sellerInvoiceOn || !receipt?.admin) await sendLegacyOwnerEmail();
+    })().catch((err) => console.error('Receipt / seller invoice emails failed:', err));
+};
+
+// ============================================================================
 // MAIN SERVICE - Create Order
 // ============================================================================
 
@@ -1010,6 +1178,24 @@ const createOrderService = async (orderData, req = null) => {
             hasPaymentDetails: Boolean(orderData?.paymentDetails),
         },
     });
+
+    const alreadyConfirmed = (order) => {
+        shopAudit(auditSuccess, {
+            event: 'shop.order.already_confirmed',
+            stage: 'complete',
+            message: `Repeat submission for ${order.orderNumber} - returned the existing order`,
+            orderNumber: order.orderNumber,
+            paymentIntentId: order.paymentDetails?.paymentIntentId,
+            httpStatus: 200,
+        });
+        return {
+            success: true,
+            message: 'Order already confirmed',
+            order,
+            orderNumber: order.orderNumber,
+            status: 200,
+        };
+    };
 
     try {
         let {
@@ -1063,6 +1249,21 @@ const createOrderService = async (orderData, req = null) => {
                 message: "Cart is empty",
                 status: 400
             };
+        }
+
+        const incomingPaymentIntentId = extractPaymentIntentId(paymentDetails);
+
+        // Idempotent: same payment already confirmed on this order, usually by the
+        // Stripe webhook. Checked before pricing, because fulfilment may have used
+        // up the coupon or the last item and would make a paid order look invalid.
+        if (orderNumber && incomingPaymentIntentId) {
+            const existing = await Order.findOne({ orderNumber });
+            const sameCustomer =
+                String(existing?.contactDetails?.email || '').trim().toLowerCase() ===
+                String(contactInformation?.email || '').trim().toLowerCase();
+            if (sameCustomer && isConfirmedByPayment(existing, incomingPaymentIntentId)) {
+                return alreadyConfirmed(existing);
+            }
         }
 
         const checkout = await computeCheckoutTotal({
@@ -1268,29 +1469,9 @@ const createOrderService = async (orderData, req = null) => {
                 };
             }
 
-            const incomingPaymentIntentId = extractPaymentIntentId(paymentDetails);
-
-            // Idempotent: same payment already confirmed on this order
-            if (
-                order.status === 'Pending' &&
-                incomingPaymentIntentId &&
-                order.paymentDetails?.paymentIntentId === incomingPaymentIntentId
-            ) {
-                shopAudit(auditSuccess, {
-                    event: 'shop.order.already_confirmed',
-                    stage: 'complete',
-                    message: `Repeat submission for ${order.orderNumber} - returned the existing order`,
-                    orderNumber: order.orderNumber,
-                    paymentIntentId: incomingPaymentIntentId,
-                    httpStatus: 200,
-                });
-                return {
-                    success: true,
-                    message: 'Order already confirmed',
-                    order,
-                    orderNumber: order.orderNumber,
-                    status: 200,
-                };
+            // The webhook may have confirmed this payment while it was being verified
+            if (isConfirmedByPayment(order, incomingPaymentIntentId)) {
+                return alreadyConfirmed(order);
             }
 
             if (order.status === 'Pending') {
@@ -1307,6 +1488,10 @@ const createOrderService = async (orderData, req = null) => {
                     status: 400
                 };
             }
+
+            // Only save if the status is still the one read above, so the webhook and
+            // the browser can never both confirm (and fulfil) the same order.
+            order.$where = { status: order.status };
 
             // Update the existing order details
             order.cart = cart;
@@ -1333,8 +1518,29 @@ const createOrderService = async (orderData, req = null) => {
             });
 
             // Save the updated order
-            const updatedOrder = await order.save();
-            console.log("Order updated:", updatedOrder);
+            try {
+                const updatedOrder = await order.save();
+                console.log("Order updated:", updatedOrder);
+            } catch (saveError) {
+                if (saveError.name !== 'DocumentNotFoundError') throw saveError;
+
+                const current = await Order.findOne({ orderNumber });
+                if (isConfirmedByPayment(current, incomingPaymentIntentId)) {
+                    return alreadyConfirmed(current);
+                }
+                shopAudit(auditBlocked, {
+                    event: 'shop.order.blocked',
+                    stage: 'booking_create',
+                    failureReason: 'Order changed while it was being updated',
+                    message: `Order ${orderNumber} changed status during checkout`,
+                    httpStatus: 409,
+                });
+                return {
+                    success: false,
+                    message: 'This order has just been updated. Please refresh and try again.',
+                    status: 409,
+                };
+            }
 
         } else {
             // CREATE NEW ORDER — never allow Pending without verified payment
@@ -1372,44 +1578,6 @@ const createOrderService = async (orderData, req = null) => {
         // Get the final order object for further processing
         const finalOrder = savedOrder || order;
 
-        // ====================================================================
-        // STEP 5: Reduce Inventory (ONLY FOR PENDING ORDERS)
-        // ====================================================================
-        if (finalOrder && finalOrder.status === 'Pending') {
-            try {
-                console.log(`\n🎯 Order ${finalOrder.orderNumber} is Pending - reducing variant quantities`);
-                const reductionResults = await reduceVariantQuantities(cart);
-
-                if (reductionResults && reductionResults.length > 0) {
-                    console.log(`\n📊 Inventory Update Summary for Order ${finalOrder.orderNumber}:`);
-                    reductionResults.forEach(result => {
-                        console.log(`   - ${result.productName} (${result.SKU}): ${result.previousQuantity} → ${result.newQuantity}`);
-                    });
-                }
-
-                console.log(`✅ Quantities reduced successfully for order ${finalOrder.orderNumber}\n`);
-            } catch (error) {
-                console.error(`❌ Error reducing quantities for order ${finalOrder.orderNumber}:`, error);
-                // The order still stands, so this cannot fail the request — but
-                // stock is now out of step with what was actually sold, and
-                // that has to be visible to somebody.
-                shopAudit(auditFailure, {
-                    error,
-                    event: 'shop.inventory.reduction_failed',
-                    stage: 'complete',
-                    severity: 'critical',
-                    failureReason: 'Stock could not be reduced for a paid order',
-                    message: `PAID BUT STOCK NOT REDUCED - ${finalOrder.orderNumber} may now oversell`,
-                    orderNumber: finalOrder.orderNumber,
-                    data: { itemCount: Array.isArray(cart) ? cart.length : 0 },
-                });
-            }
-        }
-
-        // ====================================================================
-        // STEP 6: Prepare and Send Emails (ONLY FOR PENDING ORDERS)
-        // ====================================================================
-
         // Skip email generation for non-Pending orders (e.g., Failed status)
         if (finalOrder.status !== 'Pending') {
             console.log(`⏭️ Skipping email generation - Order ${finalOrder.orderNumber} status is ${finalOrder.status}`);
@@ -1433,112 +1601,20 @@ const createOrderService = async (orderData, req = null) => {
             };
         }
 
+        // ====================================================================
+        // STEP 5: Fulfil the paid order (stock, coupon usage, emails)
+        // ====================================================================
         // Calculate discount amount for email display (server-resolved)
         const emailDiscountAmount = discountAmount;
+        const scope = buildPricingScope(req || {});
 
-        // Generate customer email HTML
-        const sharedEmailBranding = await getEmailBranding();
-        const confirmationCopy = await getOrderConfirmationResolved();
-
-        const { html: customerEmailHTML, subject: customerEmailSubject } =
-            await generateCustomerEmailHTML({
-            orderNumber: order_number_fial,
-            cart,
-            totalOrderValue,
-            coupon: resolvedCoupon,
+        await fulfilPaidOrder(finalOrder, {
+            req,
+            productSubtotal: totalOrderValue,
             discountAmount: emailDiscountAmount,
-            discountedOrderValue,
-            shippingMethod: resolvedShippingMethod,
-            totalItems,
-            shippingInformation,
-            contactInformation,
-            branding: sharedEmailBranding,
-            confirmationCopy,
+            coupon: resolvedCoupon,
+            userId: scope.userId || contactInformation?.userId,
         });
-
-        const orderCcBcc = await getOrderConfirmationCcAndBcc();
-        const mailOptionsCustomer = {
-            to: contactInformation.email,
-            subject: customerEmailSubject,
-            html: customerEmailHTML
-        };
-        if (orderCcBcc.cc) mailOptionsCustomer.cc = orderCcBcc.cc;
-        if (orderCcBcc.bcc) mailOptionsCustomer.bcc = orderCcBcc.bcc;
-
-        const adminNotifyTo = await getOrderNotifyRecipientEmail();
-
-        // Email options for the store (new-order alert; recipient from SMTP settings or env)
-        const mailOptionsOwner = {
-            to: adminNotifyTo,
-            subject: `New Order Received - ${order_number_fial}`,
-            html: generateAdminEmailHTML({
-                orderNumber: order_number_fial,
-                savedOrder,
-                order,
-                shippingInformation,
-                contactInformation,
-                totalOrderValue,
-                coupon: resolvedCoupon,
-                discountAmount: emailDiscountAmount,
-                discountedOrderValue,
-                shippingMethod: resolvedShippingMethod,
-                cart,
-                branding: sharedEmailBranding,
-                footerAddressLine: confirmationCopy.fields.footerAddressLine,
-            })
-        };
-
-        // ====================================================================
-        // STEP 7: Send Email Notifications (ONLY FOR PENDING ORDERS)
-        // ====================================================================
-        if (finalOrder && finalOrder.status === 'Pending') {
-            console.log(`\n📧 Order ${finalOrder.orderNumber} is Pending - sending confirmation emails`);
-            if (mailOptionsCustomer.cc) console.log(`📧 Customer confirmation CC: ${JSON.stringify(mailOptionsCustomer.cc)}`);
-            if (mailOptionsCustomer.bcc) console.log(`📧 Customer confirmation BCC: ${JSON.stringify(mailOptionsCustomer.bcc)}`);
-
-            // If a coupon was used, update the coupon usage history
-            if (resolvedCoupon && (savedOrder || order)) {
-                const orderId = savedOrder ? savedOrder.orderNumber : order.orderNumber;
-                const scope = buildPricingScope(req || {});
-                const userId = scope.userId || contactInformation?.userId;
-
-                await updateCouponUsage(resolvedCoupon.code, userId, orderId);
-                console.log(`Coupon usage updated for coupon ${resolvedCoupon.code}, user ${userId}, order ${orderId}`);
-            }
-
-            sendMail(mailOptionsCustomer).then(
-                (info) => console.log('Order confirmation email sent to customer: ' + (info.response || info.messageId)),
-                (error) => console.log("Error sending order confirmation email to customer:", error)
-            );
-
-            const sendLegacyOwnerEmail = () =>
-                sendMail(mailOptionsOwner).then(
-                    (info) => console.log('Order confirmation email sent to owner: ' + (info.response || info.messageId)),
-                    (error) => console.log("Error sending order confirmation email to owner:", error)
-                );
-
-            // Purchase receipt (customer) + seller invoice (admin) — Email templates → Receipt / invoice.
-            // The seller invoice replaces the basic "New order" admin email; if it is switched off or
-            // fails to send, the legacy admin email goes out instead. Never blocks the order.
-            (async () => {
-                let sellerInvoiceOn = false;
-                try {
-                    sellerInvoiceOn = await isSellerInvoiceEnabled();
-                } catch {
-                    sellerInvoiceOn = false;
-                }
-                const receipt = await notifyPurchaseReceipt(finalOrder, { includeAdmin: sellerInvoiceOn });
-                if (!sellerInvoiceOn || !receipt?.admin) await sendLegacyOwnerEmail();
-            })().catch((err) => console.error('Receipt / seller invoice emails failed:', err));
-
-            console.log(`✅ Confirmation emails sent for order ${finalOrder.orderNumber}\n`);
-        } else {
-            console.log(`\n⏭️ Skipping confirmation emails - Order ${finalOrder.orderNumber} status is ${finalOrder.status} (not Pending)`);
-        }
-
-        if (finalOrder && finalOrder.status === 'Pending') {
-            scheduleServerConversions(finalOrder);
-        }
 
         shopAudit(auditSuccess, {
             // Distinct from 'shop.order.completed', which the Stripe webhook
@@ -1602,6 +1678,9 @@ const createOrderService = async (orderData, req = null) => {
 };
 
 module.exports = createOrderService;
+module.exports.fulfilPaidOrder = fulfilPaidOrder;
+module.exports.pricingFromOrder = pricingFromOrder;
+module.exports.isConfirmedByPayment = isConfirmedByPayment;
 module.exports.generateOrderNumber = generateOrderNumber;
 module.exports.generateCustomerEmailHTML = generateCustomerEmailHTML;
 module.exports.generateAdminEmailHTML = generateAdminEmailHTML;
