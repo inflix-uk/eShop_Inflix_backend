@@ -12,6 +12,7 @@ const {
     buildCustomerDetailRowsHtml,
     buildOrderStatusItemInnerHtml,
 } = require('../../src/utils/orderStatusEmailDynamicHtml');
+const { addDelivery } = require('../../src/utils/orderTotals');
 
 const getStatusColor = (status) => {
     const statusMap = {
@@ -77,7 +78,7 @@ function buildOrderDataForStatusEmail(order) {
             };
         });
 
-    const totalNum = o.totalOrderValue != null ? Number(o.totalOrderValue) : 0;
+    const totalNum = addDelivery(o.totalOrderValue, o);
 
     return {
         orderNumber: o.orderNumber || '',
