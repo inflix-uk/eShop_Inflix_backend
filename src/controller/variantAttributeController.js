@@ -648,6 +648,30 @@ async function renameOptionOnProducts(attributeSlug, oldSlug, oldName, newSlug) 
     }
 }
 
+// Products keep their own copy of each option's colour code, and the website
+// reads that copy. Without this a code saved here never reached existing products.
+async function syncColourCodeOnProducts(attribute, slugs, colorCode) {
+    const slugForms = [...new Set(slugs.filter(Boolean).flatMap((s) => [s, s.replace(/-/g, '_')]))];
+    try {
+        // Native driver call: Mongoose cannot cast $or inside arrayFilters
+        await Product.collection.updateMany(
+            { 'variantNames.options.slug': { $in: slugForms } },
+            { $set: { 'variantNames.$[attr].options.$[opt].colorCode': colorCode || null } },
+            {
+                arrayFilters: [
+                    {
+                        $or: [{ 'attr.attributeId': attribute._id }, { 'attr.attributeSlug': attribute.slug }],
+                        'attr.options.slug': { $in: slugForms },
+                    },
+                    { 'opt.slug': { $in: slugForms } },
+                ],
+            }
+        );
+    } catch (error) {
+        console.error('Updating colour code on products failed:', error.message);
+    }
+}
+
 const updateValueDetails = async (req, res) => {
     try {
         const { id, valueSlug } = req.params;
@@ -674,6 +698,7 @@ const updateValueDetails = async (req, res) => {
         const previousValue = variantAttribute.values[valueIndex];
         const previousSlug = previousValue.slug;
         const previousName = previousValue.name;
+        const previousColorCode = previousValue.colorCode;
 
         // Update the value
         if (name !== undefined) {
@@ -710,6 +735,11 @@ const updateValueDetails = async (req, res) => {
         // renamed option kept showing its old name on every product page.
         const newSlug = variantAttribute.values[valueIndex].slug;
         await renameOptionOnProducts(variantAttribute.slug, previousSlug, previousName, newSlug);
+
+        // Skipped when there is no code before or after (sizes, brands...)
+        if (colorCode !== undefined && (colorCode || previousColorCode)) {
+            await syncColourCodeOnProducts(variantAttribute, [previousSlug, newSlug], colorCode);
+        }
 
         res.status(200).json({
             status: 200,
