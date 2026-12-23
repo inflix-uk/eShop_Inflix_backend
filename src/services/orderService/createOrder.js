@@ -9,7 +9,6 @@
 // ============================================================================
 
 const Order = require("../../models/order");
-const Product = require("../../models/product");
 const Coupon = require("../../models/coupon");
 const path = require('path');
 const fs = require('fs');
@@ -56,6 +55,7 @@ const {
   startTimer,
 } = require('../audit/checkoutAudit');
 const { buildMarketingUserDataHashes } = require('../../utils/hashPii');
+const { findStockShortages, describeShortages, reduceStock } = require('./stock');
 const { getDeliveryPrice, addDelivery, formatDeliveryPrice } = require('../../utils/orderTotals');
 
 // ============================================================================
@@ -127,200 +127,6 @@ const updateCouponUsage = async (couponCode, userId, orderId) => {
     } catch (error) {
         console.error("Error updating coupon usage:", error);
         return false;
-    }
-};
-
-// ============================================================================
-// HELPER FUNCTIONS - Inventory Management
-// ============================================================================
-
-/**
- * Reduce product variant quantities when order is confirmed
- * Handles single products, single-variant products, and multi-variant products
- * Skips trade-in products as they don't have physical inventory
- *
- * @param {Array} cart - The cart items array
- * @returns {Promise<Array>} Array of update results
- */
-const reduceVariantQuantities = async (cart) => {
-    try {
-        console.log("🔄 Starting to reduce variant quantities...");
-
-        const updateResults = [];
-
-        for (const item of cart) {
-            try {
-                const { productId, SKU, EIN, name, qty } = item;
-
-                // Skip trade-in products - they don't have stock to reduce
-                if (item.isTradeIn || productId === 'trade-in') {
-                    console.log(`⏭️ Skipping trade-in product: ${item.name || item.productName}`);
-                    continue;
-                }
-
-                // Validate required fields
-                if (!productId) {
-                    console.log(`⚠️ Skipping item - missing productId:`, item.productName || 'Unknown');
-                    continue;
-                }
-
-                if (!qty || qty <= 0) {
-                    console.log(`⚠️ Skipping item - invalid quantity:`, qty);
-                    continue;
-                }
-
-                // Find the product by ID
-                const product = await Product.findById(productId);
-
-                if (!product) {
-                    console.log(`❌ Product not found for ID: ${productId}`);
-                    continue;
-                }
-
-                // Check if this is a single product (no variants) or a variant-based product
-                const isSingleProduct = !product.variantValues || product.variantValues.length === 0;
-                const isSingleVariantProduct = product.variantValues && product.variantValues.length === 1;
-
-                let variant = null;
-                let variantIndex = -1;
-                let currentQuantity = 0;
-
-                if (isSingleProduct) {
-                    // Handle single product (no variants at all)
-                    console.log(`📦 Processing single product: ${product.name}`);
-                    currentQuantity = product.Quantity || 0;
-                    // Create a pseudo-variant object for consistent processing
-                    variant = {
-                        _id: product._id,
-                        name: product.name,
-                        SKU: product.SKU,
-                        Quantity: currentQuantity
-                    };
-                } else if (isSingleVariantProduct) {
-                    // Handle products with only one variant (e.g., variant name = "single")
-                    console.log(`📦 Processing single-variant product: ${product.name}`);
-                    variantIndex = 0; // Only one variant, so use index 0
-                    variant = product.variantValues[0];
-                    currentQuantity = variant.Quantity || 0;
-                } else {
-                    // Handle variant-based product
-                    const variantId = item.variantId || item._id;
-
-                    // First try matching by variantId/_id (most accurate)
-                    if (variantId) {
-                        variantIndex = product.variantValues.findIndex(v =>
-                            v._id && v._id.toString() === variantId.toString()
-                        );
-                    }
-
-                    // Fallback to SKU matching
-                    if (variantIndex === -1 && SKU) {
-                        variantIndex = product.variantValues.findIndex(v => v.SKU === SKU);
-                    }
-
-                    // Fallback to EIN matching
-                    if (variantIndex === -1 && EIN) {
-                        variantIndex = product.variantValues.findIndex(v => v.EIN === EIN);
-                    }
-
-                    // Fallback to name matching
-                    if (variantIndex === -1 && name) {
-                        variantIndex = product.variantValues.findIndex(v => v.name === name);
-                    }
-
-                    if (variantIndex === -1) {
-                        console.log(`❌ Variant not found in product ${product.name}`);
-                        console.log(`   Looking for - VariantId: ${variantId}, SKU: ${SKU}, EIN: ${EIN}, Name: ${name}`);
-                        continue;
-                    }
-
-                    // Get the variant
-                    variant = product.variantValues[variantIndex];
-                    currentQuantity = variant.Quantity || 0;
-                }
-
-                // Check if enough stock is available
-                if (currentQuantity < qty) {
-                    console.log(`⚠️ Warning: Insufficient stock for ${product.name} - ${variant.name}`);
-                    console.log(`   Available: ${currentQuantity}, Ordered: ${qty}`);
-                }
-
-                // Calculate new quantity (ensure it doesn't go negative)
-                const newQuantity = Math.max(0, currentQuantity - qty);
-
-                console.log(`📦 Reducing quantity for: ${product.name}`);
-                console.log(`   Variant: ${variant.name}`);
-                console.log(`   Variant ID: ${variant._id}`);
-                console.log(`   SKU: ${variant.SKU}`);
-                console.log(`   Current Quantity: ${currentQuantity}`);
-                console.log(`   Ordered Quantity: ${qty}`);
-                console.log(`   New Quantity: ${newQuantity}`);
-
-                // Update the quantity based on product type
-                if (isSingleProduct) {
-                    // Update single product quantity (no variants at all)
-                    product.Quantity = newQuantity;
-
-                    // Optional: Mark product as out of stock if quantity reaches 0
-                    if (newQuantity === 0) {
-                        product.status = false;
-                        console.log(`   🔴 Product marked as OUT OF STOCK`);
-                    }
-                } else if (isSingleVariantProduct) {
-                    // Update single-variant product (has 1 variant in array)
-                    product.variantValues[0].Quantity = newQuantity;
-
-                    // Optional: Mark variant as out of stock if quantity reaches 0
-                    if (newQuantity === 0) {
-                        product.variantValues[0].status = false;
-                        console.log(`   🔴 Variant marked as OUT OF STOCK`);
-                    }
-
-                    // Use markModified to ensure Mongoose tracks the nested array change
-                    product.markModified('variantValues');
-                } else {
-                    // Update multi-variant product
-                    product.variantValues[variantIndex].Quantity = newQuantity;
-
-                    // Optional: Mark variant as out of stock if quantity reaches 0
-                    if (newQuantity === 0) {
-                        product.variantValues[variantIndex].status = false;
-                        console.log(`   🔴 Variant marked as OUT OF STOCK`);
-                    }
-
-                    // Use markModified to ensure Mongoose tracks the nested array change
-                    product.markModified('variantValues');
-                }
-
-                // Save the product
-                await product.save();
-
-                updateResults.push({
-                    productName: product.name,
-                    variantName: variant.name,
-                    SKU: variant.SKU,
-                    previousQuantity: currentQuantity,
-                    reducedBy: qty,
-                    newQuantity: newQuantity,
-                    markedOutOfStock: newQuantity === 0
-                });
-
-                console.log(`   ✅ Successfully updated`);
-
-            } catch (itemError) {
-                console.error(`❌ Error processing item:`, itemError);
-                // Continue with next item even if one fails
-            }
-        }
-
-        console.log(`\n✅ Quantity reduction complete!`);
-        console.log(`   Successfully updated: ${updateResults.length} variants`);
-
-        return updateResults;
-
-    } catch (error) {
-        console.error("❌ Error in reduceVariantQuantities:", error);
-        throw error;
     }
 };
 
@@ -1029,21 +835,34 @@ const fulfilPaidOrder = async (order, options = {}) => {
         ...entry,
     });
 
-    try {
-        console.log(`\n🎯 Order ${order.orderNumber} is paid - reducing variant quantities`);
-        const reductionResults = await reduceVariantQuantities(cart);
-        reductionResults.forEach(result => {
-            console.log(`   - ${result.productName} (${result.SKU}): ${result.previousQuantity} → ${result.newQuantity}`);
-        });
-    } catch (error) {
-        console.error(`❌ Error reducing quantities for order ${order.orderNumber}:`, error);
+    console.log(`\n🎯 Order ${order.orderNumber} is paid - reducing stock`);
+    const { results, errors } = await reduceStock(cart);
+    results.forEach(result => {
+        console.log(`   - ${result.productName} (${result.SKU}): ${result.previousQuantity} → ${result.newQuantity}`);
+    });
+    if (errors.length > 0) {
         // Stock is now out of step with what was actually sold, and that has
         // to be visible to somebody.
-        auditFulfilmentFailure(error, {
+        auditFulfilmentFailure(errors[0], {
             event: 'shop.inventory.reduction_failed',
             failureReason: 'Stock could not be reduced for a paid order',
             message: `PAID BUT STOCK NOT REDUCED - ${order.orderNumber} may now oversell`,
         });
+    }
+
+    // Two shoppers can both pass the stock check and then both pay for the last
+    // one. The money is taken, so tell the shop instead of refusing the order.
+    const oversold = results.filter(result => result.shortBy > 0);
+    if (oversold.length > 0) {
+        auditFulfilmentFailure(null, {
+            event: 'shop.inventory.oversold',
+            failureReason: 'A paid order needs more stock than was left',
+            message: `OVERSOLD - ${order.orderNumber} was paid for without enough stock`,
+            data: { oversold },
+        });
+        sendOversoldAlert(order, oversold).catch((error) =>
+            console.error(`❌ Oversold alert failed for order ${order.orderNumber}:`, error)
+        );
     }
 
     if (coupon) {
@@ -1063,6 +882,19 @@ const fulfilPaidOrder = async (order, options = {}) => {
 
     scheduleServerConversions(order);
 };
+
+/** Tell the shop that a paid order cannot be fully supplied. */
+const sendOversoldAlert = async (order, oversold) => sendMail({
+    to: await getOrderNotifyRecipientEmail(),
+    subject: `Not enough stock for paid order ${order.orderNumber}`,
+    html: `
+        <p>Order <strong>${escapeHtml(order.orderNumber)}</strong> has been paid, but there was not enough stock left:</p>
+        <ul>${oversold
+            .map(({ label, reducedBy, previousQuantity }) =>
+                `<li>${escapeHtml(label)}: ordered ${reducedBy}, ${previousQuantity} left in stock</li>`)
+            .join('')}</ul>
+        <p>Restock the item, or contact the customer and refund them.</p>`,
+});
 
 /** Customer confirmation, receipt and new-order alert. Sending never blocks the order. */
 const sendOrderConfirmationEmails = async (order, { productSubtotal, discountAmount, coupon }) => {
@@ -1385,6 +1217,24 @@ const createOrderService = async (orderData, req = null) => {
         const clientWantsPending = status === 'Pending';
         let effectiveStatus = 'Failed';
         let verifiedPaymentDetails = null;
+
+        // Checkout saves the order as unpaid right before charging the customer,
+        // so this is the last chance to refuse. A paid order is never refused.
+        if (!clientWantsPending) {
+            const shortages = await findStockShortages(cart);
+            if (shortages.length > 0) {
+                const message = describeShortages(shortages);
+                shopAudit(auditBlocked, {
+                    event: 'shop.order.blocked',
+                    stage: 'details',
+                    failureReason: 'OUT_OF_STOCK',
+                    message,
+                    httpStatus: 409,
+                    data: { shortages },
+                });
+                return { success: false, status: 409, code: 'OUT_OF_STOCK', message };
+            }
+        }
 
         if (clientWantsPending) {
             const verification = await verifyPaymentForOrder({
