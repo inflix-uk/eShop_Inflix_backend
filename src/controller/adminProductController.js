@@ -52,6 +52,7 @@ const updateProductService = require('../services/productService/updateProduct')
 const bulkSheetService = require('../services/productService/bulkSheet');
 const createProductService = require('../services/productService/createProduct');
 const importProductsService = require('../services/productService/importProducts');
+const { shiftVideosAfterImageRemoval } = require('../utils/productVideos');
 
 // Use memory storage for Vercel Blob uploads
 const storage = multer.memoryStorage();
@@ -238,7 +239,7 @@ const adminProductController = {
             // Exclusion (not inclusion) keeps every other field, so no card can break
             // from a missed field. Filter is index-covered by { status: 1, createdAt: -1 }.
             const LISTING_EXCLUDED_FIELDS =
-                '-Product_description -Product_description_blocks -Gallery_Images ' +
+                '-Product_description -Product_description_blocks -Gallery_Images -Gallery_Videos ' +
                 '-varImgGroup -Seo_Meta -product_Specifications -variantDescription ' +
                 '-relatedProducts -topsection -topSectionItems -comesWithItems ' +
                 '-battery -perks_and_benefits -Product_summary';
@@ -428,7 +429,10 @@ const adminProductController = {
                 if (imageIndex !== undefined && imageIndex >= 0) {
                     const updatedGalleryImages = [...(product.Gallery_Images || [])];
                     updatedGalleryImages.splice(imageIndex, 1);
-                    updateQuery = { Gallery_Images: updatedGalleryImages };
+                    updateQuery = {
+                        Gallery_Images: updatedGalleryImages,
+                        Gallery_Videos: shiftVideosAfterImageRemoval(product.Gallery_Videos, imageIndex)
+                    };
                 } else if (imagePath) {
                     // Delete by path if index not provided
                     const updatedGalleryImages = (product.Gallery_Images || []).filter(

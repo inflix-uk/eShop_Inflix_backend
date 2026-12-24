@@ -187,6 +187,24 @@ const productSchema = new Schema({
         description: { type: String, default: '' }
     }],
 
+    /** Kept apart from Gallery_Images: baskets, feeds and orders read those as pictures. */
+    Gallery_Videos: [{
+        filename: String,
+        url: String,
+        posterUrl: { type: String, default: null },
+        altText: { type: String, default: '' },
+        /** How many pictures come before the video (0 = first in the gallery). */
+        position: { type: Number, default: 0 },
+        muted: { type: Boolean, default: true },
+        orientation: {
+            type: String,
+            enum: ['original', 'portrait', 'square', 'landscape'],
+            default: 'original'
+        },
+        duration: Number,
+        width: Number,
+        height: Number
+    }],
 
     has_warranty: {
         status: {

@@ -5,6 +5,7 @@ const { replaceFileReferenceInBlocks } = require('../../controller/homepageDataC
 const { toSeoSlug, generateVariantId, variantNameToSeoSlug } = require('../../utils/slugUtils');
 const { findImageGroupForVariant, optionKeysFromVariantNames } = require('../../utils/variantImageGroups');
 const { cleanText, toBoolean } = require('../../utils/formText');
+const { parseProductVideos } = require('../../utils/productVideos');
 const mongoose = require('mongoose');
 
 /** Empty form fields mean "not set"; 0 is kept. */
@@ -264,6 +265,27 @@ class UpdateProductService {
             altText: image.altText || '',
             description: image.description || ''
         }));
+    }
+
+    /**
+     * Stored pictures arrive as text and new ones as files, in separate lists.
+     * `order` (JSON array of "stored"/"upload") is how the form showed them;
+     * without a matching one, new pictures go last.
+     */
+    orderGalleryImages(stored, uploaded, order) {
+        const fallback = [...stored, ...uploaded];
+        let slots;
+        try {
+            slots = JSON.parse(order);
+        } catch {
+            return fallback;
+        }
+        if (!Array.isArray(slots) || slots.length !== fallback.length) return fallback;
+        if (slots.filter((slot) => slot === 'upload').length !== uploaded.length) return fallback;
+
+        const nextStored = stored.values();
+        const nextUploaded = uploaded.values();
+        return slots.map((slot) => (slot === 'upload' ? nextUploaded : nextStored).next().value);
     }
 
     /**
@@ -844,6 +866,12 @@ class UpdateProductService {
                 return { success: false, message: 'Product not found', status: 404 };
             }
 
+            // Checked before any file is uploaded, so a refused save leaves nothing behind.
+            const { videos: galleryVideos, error: videoError } = parseProductVideos(req.body.Gallery_Videos);
+            if (videoError) {
+                return { success: false, message: videoError, status: 400 };
+            }
+
             // Process all values
             const variantDesc_values = this.processVariantDescriptions(variantDesc);
             const sim_options = cleanText(sim_option);
@@ -977,8 +1005,12 @@ class UpdateProductService {
                 description: ''
             }));
             
-            // Combine: keep existing images and append newly uploaded ones
-            product.Gallery_Images = [...existingGalleryImages, ...newlyUploadedImages];
+            product.Gallery_Images = this.orderGalleryImages(
+                existingGalleryImages,
+                newlyUploadedImages,
+                req.body.Gallery_Order
+            );
+            if (galleryVideos !== undefined) product.Gallery_Videos = galleryVideos;
 
             product.has_warranty = {
                 status: has_warrantyvalues.status,
