@@ -246,12 +246,15 @@ const messageController = {
                 const actualOrderId = isReturnOrder ? null : (orderId || null);
                 const actualReturnOrderId = isReturnOrder ? orderId.replace('return_', '') : null;
 
+                let linkedOrderNumber = '';
+
                 if (actualOrderId && mongoose.Types.ObjectId.isValid(actualOrderId)) {
                     const linkedOrder = await Order.findById(actualOrderId);
                     const orderAccess = assertOrderAccess(req, linkedOrder, { allowAdmin: true });
                     if (!orderAccess.ok) {
                         return sendOwnershipError(res, orderAccess);
                     }
+                    linkedOrderNumber = linkedOrder.orderNumber;
                 }
 
                 if (actualReturnOrderId && mongoose.Types.ObjectId.isValid(actualReturnOrderId)) {
@@ -260,6 +263,7 @@ const messageController = {
                     if (!returnAccess.ok) {
                         return sendOwnershipError(res, returnAccess);
                     }
+                    linkedOrderNumber = linkedReturn.orderNumber || linkedReturn.originalOrderNumber;
                 }
 
                 // Create new message
@@ -301,27 +305,22 @@ const messageController = {
                     console.log(`📤 Socket event emitted to user:${adminId} and ${conversationRoom}`);
                 }
 
-                const userDetails = await User.findById(senderId);
-                if (userDetails && userDetails.email) {
-                    // Send email notification
-                    const emailData = {
-                        user: {
-                            firstname: userDetails.firstname || '',
-                            lastname: userDetails.lastname || '',
-                            email: userDetails.email
-                        },
-                    };
-                    
-                    try {
-                        await sendMessageNotificationToAdmin(emailData);
-                        console.log(`Email notification sent to ${userDetails.email}`);
-                    } catch (emailError) {
-                        console.error('Failed to send email notification:', emailError);
-                        // Continue with the response even if email fails
-                    }
+                // Alert the admin, but not when an admin posts on a customer's behalf.
+                if (getRequesterId(req) === String(senderId)) {
+                    const alert = User.findById(senderId)
+                        .then((user) => sendMessageNotificationToAdmin({
+                            user,
+                            message,
+                            attachmentCount: attachments.length,
+                            orderNumber: linkedOrderNumber,
+                            isReturn: Boolean(actualReturnOrderId),
+                        }))
+                        .catch((error) => console.error('[message-admin-email] failed:', error.message));
+                    // A slow mail server must not hold up the customer. Serverless stops
+                    // work once the response is sent, so there it has to finish first.
+                    if (process.env.VERCEL) await alert;
                 }
-            
-                
+
                 res.status(200).json({
                     success: true,
                     message: "Message sent successfully",
