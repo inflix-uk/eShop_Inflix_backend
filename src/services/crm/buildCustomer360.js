@@ -4,6 +4,7 @@ const Order = require('../../models/order');
 const RequestOrder = require('../../models/requestOrder');
 const ReturnOrder = require('../../models/returnOrder');
 const CustomerNote = require('../../models/customerNote');
+const { buildPhoneSearchPattern } = require('../../utils/phoneNumber');
 
 const EXCLUDED_ORDER_STATUSES = new Set([
   'Cancelled',
@@ -295,11 +296,12 @@ async function listCustomers({ page = 1, limit = 20, search = '' }) {
   if (search.trim()) {
     const q = search.trim();
     const regex = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const phonePattern = buildPhoneSearchPattern(q);
     match.$or = [
       { firstname: regex },
       { lastname: regex },
       { email: regex },
-      { phoneNumber: regex },
+      { phoneNumber: phonePattern ? new RegExp(phonePattern) : regex },
     ];
   }
 

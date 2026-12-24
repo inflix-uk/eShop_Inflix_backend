@@ -21,6 +21,7 @@ const {
     attachLineImageUrlsToOrder,
 } = require("../utils/orderLineImageUrlServer");
 const { normalizeShippingTracking } = require('../utils/courierTracking');
+const { buildPhoneSearchPattern } = require('../utils/phoneNumber');
 const {
     notifyOrderShipped,
     notifyOrderDelivered,
@@ -314,7 +315,9 @@ const orderController = {
 
             // Add search conditions if search query provided
             if (search && search.trim()) {
-                const searchRegex = new RegExp(search.trim(), 'i');
+                const searchRegex = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+                const phonePattern = buildPhoneSearchPattern(search);
+                const phoneRegex = phonePattern ? new RegExp(phonePattern) : searchRegex;
                 matchConditions.$or = [
                     { orderNumber: searchRegex },
                     { 'contactDetails.email': searchRegex },
@@ -325,7 +328,7 @@ const orderController = {
                     { 'shippingDetails.postalCode': searchRegex },
                     { 'shippingDetails.city': searchRegex },
                     { 'shippingDetails.county': searchRegex },
-                    { 'shippingDetails.phoneNumber': searchRegex },
+                    { 'shippingDetails.phoneNumber': phoneRegex },
                     { 'shippingDetails.notes': searchRegex },
                     { 'coupon.code': searchRegex },
                     { 'cart.productName': searchRegex },
@@ -446,14 +449,16 @@ const orderController = {
             }
 
             if (search && search.trim()) {
-                const searchRegex = new RegExp(search.trim(), 'i');
+                const searchRegex = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+                const phonePattern = buildPhoneSearchPattern(search);
+                const phoneRegex = phonePattern ? new RegExp(phonePattern) : searchRegex;
                 matchConditions.$or = [
                     { orderNumber: searchRegex },
                     { 'contactDetails.email': searchRegex },
                     { 'shippingDetails.firstName': searchRegex },
                     { 'shippingDetails.lastName': searchRegex },
                     { 'shippingDetails.trackingNumber': searchRegex },
-                    { 'shippingDetails.phoneNumber': searchRegex },
+                    { 'shippingDetails.phoneNumber': phoneRegex },
                     { 'cart.productName': searchRegex },
                     { status: searchRegex },
                 ];

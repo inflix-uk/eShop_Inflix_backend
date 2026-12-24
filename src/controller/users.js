@@ -8,6 +8,11 @@ const { sendLoginSuccess, clearAuthCookie } = require('../utils/authCookies');
 const { sendInvalidCredentials } = require('../utils/loginResponses');
 const { sendRegistrationRejected } = require('../utils/registrationResponses');
 const {
+    INVALID_PHONE_MESSAGE,
+    normalizePhoneNumber,
+    buildSamePhoneRegex,
+} = require('../utils/phoneNumber');
+const {
     auditAuthSuccess,
     auditAuthFailure,
 } = require('../services/audit/authAudit');
@@ -15,7 +20,12 @@ const {
 const usersController = {
     registerUser: async (req, res, next) => {
         try {
-            const { firstName, lastName, email, password, phoneNumber, companyname, address ,dateofbirth,payableAccount,address2 } = req.body;
+            const { firstName, lastName, email, password, companyname, address ,dateofbirth,payableAccount,address2 } = req.body;
+
+            const phoneNumber = req.body.phoneNumber ? normalizePhoneNumber(req.body.phoneNumber) : undefined;
+            if (phoneNumber === null) {
+                return res.status(400).json({ success: false, message: INVALID_PHONE_MESSAGE });
+            }
 
             const existingEmail = await User.findOne({ email });
             if (existingEmail) {
@@ -30,7 +40,7 @@ const usersController = {
             }
 
             if (phoneNumber) {
-                const existingPhoneNumber = await User.findOne({ phoneNumber });
+                const existingPhoneNumber = await User.findOne({ phoneNumber: buildSamePhoneRegex(phoneNumber) });
                 if (existingPhoneNumber) {
                     auditAuthFailure({
                         req,
@@ -132,14 +142,21 @@ const usersController = {
 
     registerUserFromAdmin: async (req, res, next) => {
         try {
-            const { firstName, lastName, email, password, phoneNumber, companyname, address } = req.body;
+            const { firstName, lastName, email, password, companyname, address } = req.body;
+
+            const phoneNumber = req.body.phoneNumber ? normalizePhoneNumber(req.body.phoneNumber) : undefined;
+            if (phoneNumber === null) {
+                return res.json({ message: INVALID_PHONE_MESSAGE, status: 400 });
+            }
 
             let userExist = await User.findOne({ email }).select(SENSITIVE_USER_FIELDS);
             if (userExist) {
                 return res.json({ message: "User already exists", status: 409, user: toSafeUser(userExist) });
             }
 
-            let userExistbyPhone = await User.findOne({ phoneNumber }).select(SENSITIVE_USER_FIELDS);
+            let userExistbyPhone = phoneNumber
+                ? await User.findOne({ phoneNumber: buildSamePhoneRegex(phoneNumber) }).select(SENSITIVE_USER_FIELDS)
+                : null;
             if (userExistbyPhone) {
                 return res.json({ message: "Phone number already exists", status: 409, user: toSafeUser(userExistbyPhone) });
             }
@@ -250,7 +267,9 @@ const usersController = {
             if (firstname !== undefined) user.firstname = firstname;
             if (lastname !== undefined) user.lastname = lastname;
             if (email !== undefined) user.email = email;
-            if (phoneNumber !== undefined) user.phoneNumber = phoneNumber;
+            // Older accounts may hold a number that no longer validates; keep it
+            // as typed so that saving other details still works.
+            if (phoneNumber !== undefined) user.phoneNumber = normalizePhoneNumber(phoneNumber) || phoneNumber;
             if (companyname !== undefined) user.companyname = companyname;
             if (dateofbirth !== undefined) user.dateofbirth = dateofbirth;
 
