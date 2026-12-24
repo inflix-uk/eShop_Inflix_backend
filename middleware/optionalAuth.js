@@ -1,5 +1,4 @@
 const User = require('../src/models/user');
-const { TOKEN_COOKIE_NAME } = require('../config/auth.config');
 const { extractTokenFromRequest, verifyAuthToken } = require('../src/utils/jwtAuth');
 const { SENSITIVE_USER_FIELDS } = require('../src/utils/safeUser');
 const {
@@ -12,7 +11,7 @@ const {
  */
 async function optionalAuth(req, res, next) {
   try {
-    const token = extractTokenFromRequest(req, TOKEN_COOKIE_NAME);
+    const token = extractTokenFromRequest(req);
     if (!token) {
       return next();
     }

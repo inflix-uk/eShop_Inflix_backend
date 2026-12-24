@@ -67,7 +67,7 @@ function request(method, path, { token, body } = {}) {
 }
 
 function tokenFor(user) {
-  return signAuthToken(buildJwtPayload(user));
+  return signAuthToken({ ...buildJwtPayload(user), app: 'shop' });
 }
 
 async function findTestUsers() {

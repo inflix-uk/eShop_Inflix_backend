@@ -1,6 +1,7 @@
-const { TOKEN_COOKIE_NAME, getCookieOptions } = require('../../config/auth.config');
+const { getCookieOptions } = require('../../config/auth.config');
 const { signAuthToken } = require('./jwtAuth');
 const { toSafeUser } = require('./safeUser');
+const { SHOP, COOKIE_NAMES, getCallerApp } = require('./sessionApp');
 
 function buildJwtPayload(user) {
   return {
@@ -10,17 +11,21 @@ function buildJwtPayload(user) {
   };
 }
 
-function setAuthCookie(res, user) {
-  const token = signAuthToken(buildJwtPayload(user));
-  res.cookie(TOKEN_COOKIE_NAME, token, getCookieOptions());
+function setAuthCookie(req, res, user) {
+  const app = getCallerApp(req) || SHOP;
+  const token = signAuthToken({ ...buildJwtPayload(user), app });
+  res.cookie(COOKIE_NAMES[app], token, getCookieOptions());
 }
 
-function clearAuthCookie(res) {
-  res.clearCookie(TOKEN_COOKIE_NAME, getCookieOptions());
+function clearAuthCookie(req, res) {
+  const app = getCallerApp(req) || SHOP;
+  // With maxAge Express would store an empty cookie instead of deleting it.
+  const { maxAge, ...options } = getCookieOptions();
+  res.clearCookie(COOKIE_NAMES[app], options);
 }
 
-function sendLoginSuccess(res, user, message = 'Login successful') {
-  setAuthCookie(res, user);
+function sendLoginSuccess(req, res, user, message = 'Login successful') {
+  setAuthCookie(req, res, user);
   return res.status(200).json({
     success: true,
     message,
