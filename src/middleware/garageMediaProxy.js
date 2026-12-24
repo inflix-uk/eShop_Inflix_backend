@@ -35,6 +35,11 @@ function uploadsPathToS3Key(relativePath) {
     return keysToTry;
 }
 
+/** The Range header when it asks for one byte range; anything else gets the whole file. */
+function singleByteRange(header) {
+    return /^bytes=(\d+-\d*|-\d+)$/.test(header || "") ? header : undefined;
+}
+
 /**
  * Stream Garage/S3 objects for GET /uploads/... when files are not on local disk.
  * Requires DO_SPACES_SERVE_MEDIA_VIA_API (default on) and public URLs via BACKEND_URL.
@@ -47,11 +52,13 @@ async function garageMediaProxy(req, res, next) {
     if (!keys || keys.length === 0) return next();
 
     const bucket = process.env.DO_SPACES_BUCKET;
+    // Safari plays a video only from a server that answers byte ranges.
+    const range = req.method === "GET" ? singleByteRange(req.headers.range) : undefined;
 
     for (const key of keys) {
         try {
             const resp = await s3Client.send(
-                new GetObjectCommand({ Bucket: bucket, Key: key })
+                new GetObjectCommand({ Bucket: bucket, Key: key, Range: range })
             );
 
             if (resp.ContentType) {
@@ -64,6 +71,11 @@ async function garageMediaProxy(req, res, next) {
                 res.setHeader("ETag", resp.ETag);
             }
             res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+            res.setHeader("Accept-Ranges", "bytes");
+            if (range && resp.ContentRange) {
+                res.status(206);
+                res.setHeader("Content-Range", resp.ContentRange);
+            }
 
             if (req.method === "HEAD") {
                 return res.status(200).end();
@@ -80,6 +92,9 @@ async function garageMediaProxy(req, res, next) {
             return body.pipe(res);
         } catch (err) {
             const status = err?.$metadata?.httpStatusCode;
+            if (range && (status === 416 || err?.name === "InvalidRange")) {
+                return res.status(416).end();
+            }
             const missing =
                 err?.name === "NoSuchKey" ||
                 err?.Code === "NoSuchKey" ||
