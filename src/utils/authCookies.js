@@ -19,7 +19,9 @@ function setAuthCookie(req, res, user) {
 
 function clearAuthCookie(req, res) {
   const app = getCallerApp(req) || SHOP;
-  res.clearCookie(COOKIE_NAMES[app], getCookieOptions());
+  // With maxAge Express would store an empty cookie instead of deleting it.
+  const { maxAge, ...options } = getCookieOptions();
+  res.clearCookie(COOKIE_NAMES[app], options);
 }
 
 function sendLoginSuccess(req, res, user, message = 'Login successful') {
