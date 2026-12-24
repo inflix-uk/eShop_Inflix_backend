@@ -362,7 +362,7 @@ const usersController = {
                 user,
             });
 
-            return sendLoginSuccess(res, user, 'Login successful');
+            return sendLoginSuccess(req, res, user, 'Login successful');
         } catch (error) {
             console.error("Error logging in user:", error);
             res.status(500).json({ success: false, message: 'Internal server error' });
@@ -420,7 +420,7 @@ const usersController = {
                 user,
             });
 
-            return sendLoginSuccess(res, user, 'Superadmin login successful');
+            return sendLoginSuccess(req, res, user, 'Superadmin login successful');
         } catch (error) {
             console.error("Error logging in superadmin:", error);
             res.status(500).json({ success: false, message: 'Internal server error' });
@@ -429,7 +429,7 @@ const usersController = {
 
     logoutUser: async (req, res, next) => {
         try {
-            clearAuthCookie(res);
+            clearAuthCookie(req, res);
             auditAuthSuccess({
                 req,
                 action: 'auth.logout',

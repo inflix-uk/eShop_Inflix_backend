@@ -1,6 +1,9 @@
 require('dotenv').config();
 
+/** Shop session. */
 const TOKEN_COOKIE_NAME = 'token';
+/** Admin panel session, see src/utils/sessionApp.js. */
+const ADMIN_TOKEN_COOKIE_NAME = 'admin_token';
 
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 
@@ -47,6 +50,7 @@ function parseCookieMaxAge(expiresIn) {
 
 module.exports = {
   TOKEN_COOKIE_NAME,
+  ADMIN_TOKEN_COOKIE_NAME,
   JWT_EXPIRES_IN,
   getJwtSecret,
   getCookieOptions,
