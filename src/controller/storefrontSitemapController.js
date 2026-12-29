@@ -1,4 +1,5 @@
 const Products = require("../models/product");
+const Store = require("../models/store");
 const ProductCategory = require("../models/productCategories");
 const Blog = require("../models/blog");
 const { Blog: NewBlog } = require("../models/newblog/newBlog");
@@ -157,6 +158,15 @@ function appendProductSitemapEntries(urls, products, baseUrl, changefreq = "week
   });
 }
 
+/**
+ * Products and blogs saved without a storeId belong to the shop when it is the only active
+ * store. With several stores we can't tell whose they are, so they stay out.
+ */
+async function sitemapStoreFilter(storeId) {
+  const activeStores = await Store.countDocuments({ isActive: true });
+  return { storeId: activeStores <= 1 ? { $in: [storeId, null] } : storeId };
+}
+
 const storefrontSitemapController = {
   sitemapXml: async (req, res) => {
     try {
@@ -165,18 +175,19 @@ const storefrontSitemapController = {
       }
 
       const storeId = req.store._id;
+      const storeFilter = await sitemapStoreFilter(storeId);
       const baseUrl = resolveSitemapBaseUrl(req);
       const skipCategories = storeSkipsSitemapCategories(req.store);
 
       const [products, categories, blogs, newBlogs] = await Promise.all([
-        Products.find({ storeId, isdeleted: false, status: true })
+        Products.find({ ...storeFilter, isdeleted: false, status: true })
           .select("producturl variantValues productType updatedAt Gallery_Images meta_Image")
           .lean(),
         skipCategories
           ? Promise.resolve([])
           : ProductCategory.find({ storeId }).select("name slug updatedAt").lean(),
-        Blog.find({ storeId }).select("name updatedAt").lean(),
-        NewBlog.find({ storeId, publishStatus: "published" })
+        Blog.find(storeFilter).select("name updatedAt").lean(),
+        NewBlog.find({ ...storeFilter, publishStatus: "published" })
           .select("slug updatedAt categories")
           .populate({ path: "categories", select: "name" })
           .lean(),
@@ -256,9 +267,10 @@ const storefrontSitemapController = {
       }
 
       const storeId = req.store._id;
+      const storeFilter = await sitemapStoreFilter(storeId);
       const baseUrl = resolveSitemapBaseUrl(req);
 
-      const products = await Products.find({ storeId, isdeleted: false, status: true })
+      const products = await Products.find({ ...storeFilter, isdeleted: false, status: true })
         .select("producturl variantValues productType updatedAt Gallery_Images meta_Image")
         .lean();
 

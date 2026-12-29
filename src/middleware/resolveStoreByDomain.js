@@ -60,7 +60,14 @@ async function resolveStoreByDomain(req, res, next) {
       }
     }
 
+    // The shop moved to a new domain and its store record still has the old one:
+    // with a single active store there is no doubt which one is meant.
     if (!store) {
+      const active = await Store.find({ isActive: true }).limit(2).lean();
+      if (active.length === 1) {
+        req.store = active[0];
+        return next();
+      }
       return res.status(404).json({ message: "Store not found for domain" });
     }
 
