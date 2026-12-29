@@ -254,6 +254,11 @@ class Server {
     // Cookie parser
     this.app.use(cookieParser());
     
+    // Google Merchant feed: made from the live products. Before static, so a file saved by an
+    // older version is never served instead.
+    const { liveMerchantFeed } = require('./src/controller/statsController');
+    this.app.get('/uploads/feed/all-products-feed.csv', liveMerchantFeed);
+
     // Garage/S3 media (before local static — streams from bucket when not on disk)
     const { garageMediaProxy } = require('./src/middleware/garageMediaProxy');
     this.app.use('/uploads', garageMediaProxy);

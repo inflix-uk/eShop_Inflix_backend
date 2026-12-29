@@ -27,6 +27,7 @@ const multer = require('multer');
 const { getFeedUploadPath } = require('../utils/feedUploadPath');
 const { Parser } = require('json2csv');
 const auditLogService = require('../services/auditLogService');
+const { getMerchantFeed, MERCHANT_FEED_FIELDS } = require('../services/merchantFeed/merchantFeedService');
 
 /**
  * Force GTIN/EAN to Excel text so 13-digit codes stay intact
@@ -53,34 +54,6 @@ const normalizeFeedProductsForCsv = (products) => {
         gtin: formatGtinForCsvCell(row?.gtin),
     }));
 };
-
-/** Shared merchant-feed column map */
-const MERCHANT_FEED_FIELDS = [
-    { label: "id", value: "id" },
-    { label: "title", value: "title" },
-    { label: "description", value: "description" },
-    { label: "availability", value: "availability" },
-    { label: "link", value: "link" },
-    { label: "image link", value: "image_link" },
-    { label: "additional image link", value: "additional_image_link" },
-    { label: "price", value: "price" },
-    { label: "sale_price", value: "sale_price" },
-    { label: "identifier exists", value: "identifier_exists" },
-    { label: "gtin", value: "gtin" },
-    { label: "mpn", value: "mpn" },
-    { label: "brand", value: "brand" },
-    { label: "condition", value: "condition" },
-    { label: "custom_label_0", value: "custom_label_0" },
-    { label: "color", value: "color" },
-    { label: "size", value: "size" },
-    { label: "gender", value: "gender" },
-    { label: "age_group", value: "age_group" },
-    { label: "item_group_id", value: "item_group_id" },
-    { label: "shipping", value: "shipping" },
-    { label: "mobile link", value: "mobile_link" },
-    { label: "google_product_category", value: "google_product_category" },
-];
-
 
 // Helper function to delete all files in the directory
 const emptyDirectory = (directoryPath) => {
@@ -263,44 +236,39 @@ const statsController = {
         }
     },
 
-    // Export ALL products (both in-stock and out-of-stock) with dynamic availability
-    uploadCSVAllProducts: (req, res) => {
-        const products = normalizeFeedProductsForCsv(req.body);
-
-        if (!products || !Array.isArray(products) || products.length === 0) {
-            return res.status(400).json({ message: "Invalid or empty product data provided." });
-        }
-
-        const fields = MERCHANT_FEED_FIELDS;
-
-        const json2csvParser = new Parser({ fields });
-
+    /**
+     * "Export All" button. The file is always made from the live products (see liveMerchantFeed),
+     * so this only makes it now and returns its link. The rows the admin sends are not used.
+     */
+    uploadCSVAllProducts: async (req, res) => {
         try {
-            const csv = json2csvParser.parse(products);
-
-            const uploadPath = getFeedUploadPath();
-            if (!fs.existsSync(uploadPath)) {
-                fs.mkdirSync(uploadPath, { recursive: true });
-            }
-
-            // Don't empty directory - keep other feed files
-            const filePath = path.join(uploadPath, 'all-products-feed.csv');
-
-            fs.writeFileSync(filePath, csv);
-
-            console.log('CSV file (all products) written successfully to:', filePath);
-
+            const { count } = await getMerchantFeed({ fresh: true });
             return res.json({
-                message: "All Products CSV file created successfully!",
-                filePath: filePath,
+                message: `All Products CSV file created successfully (${count} rows). It now updates itself.`,
+                filePath: '/uploads/feed/all-products-feed.csv',
                 code: 200
             });
         } catch (err) {
-            console.error('Error creating CSV file:', err);
+            console.error('Error creating the merchant feed:', err);
             return res.status(500).json({
                 message: "Error creating CSV file",
                 error: err.message
             });
+        }
+    },
+
+    /** Public link that Google Merchant Center collects. */
+    liveMerchantFeed: async (req, res) => {
+        try {
+            const { csv } = await getMerchantFeed();
+            res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+            res.setHeader('Content-Disposition', 'attachment; filename="all-products-feed.csv"');
+            res.setHeader('Cache-Control', 'no-cache');
+            return res.send(csv);
+        } catch (err) {
+            // An error makes Google keep the last file it collected
+            console.error('Error creating the merchant feed:', err);
+            return res.status(503).json({ message: 'The product file is not available right now' });
         }
     },
 
@@ -349,7 +317,6 @@ const statsController = {
     downloadFeedCsv: (req, res) => {
         const allowed = new Set([
             'products-feed.csv',
-            'all-products-feed.csv',
             'products-feed-with-accessories.csv',
         ]);
         const filename = path.basename(req.params.filename || '');
